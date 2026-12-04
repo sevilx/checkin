@@ -9,6 +9,7 @@ from .cloud189 import Cloud189
 from .fnnas import FnNasClub
 from .hdwing import HDWinG
 from .kafan import Kafan
+from .kanxue import Kanxue
 from .linuxdo import LinuxDo
 from .nodeseek import NodeSeek
 from .pan946 import Pan946
@@ -31,6 +32,7 @@ SITES = [
     LinuxDo,
     WnflbForum,
     Kafan,
+    Kanxue,
     EnShan,
     Pan946,
     Tekqart,

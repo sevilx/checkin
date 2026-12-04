@@ -24,6 +24,7 @@
 | 天翼云盘 189 | 手机号 + 密码，或 `SSON` | 个人空间签到 + 容量变化（登录成功后会话缓存 6 天） |
 | LinuxDo | Cookie（含 `_t`） | 登录保活 + 真实统计（阅读时长 / 已读帖数 / 获赞），可选阅读上报与点赞（默认关） |
 | 卡饭论坛 | Cookie（含 `r6pb_69df_auth`、`r6pb_69df_saltkey`） | 站点 GBK 编码；打卡入口是导航栏图标，提交幂等 |
+| 看雪论坛 | Cookie（含 `_auth`、`_saltkey`，认后缀不认前缀） | 独立的 JSON 签到接口 `POST user-signin.htm`，读 `code`/`message`（`code=0` 成功，`-1` 已签） |
 | 恩山无线论坛 | Cookie（含 `rHEX_2132_auth`、`rHEX_2132_saltkey`、`wzws_cid`） | Discuz `erling_qd` 插件签到（要现取 `formhash`）；已加瑞数防护，凭证与机房 IP 不友好，建议家宽跑 |
 | 盘就是六 | 邮箱 + 密码，或 Cookie（`bbs_uid`、`bbs_token`） | Xiuno BBS，`POST my-sign.htm` 签到；支持账号密码每日自动登录，不用同步 cookie |
 | 品技论坛 | Cookie（含 `XnMp_2132_auth`、`XnMp_2132_saltkey`） | Discuz `zqlj_sign` 天天打卡：页面现取 8 位 `sign` 再 GET；Cloudflare 站点，自动换指纹 |
@@ -90,6 +91,7 @@ Fork 出来的仓库默认不跑工作流。进 **Actions** 标签，看到提�
 | `LINUXDO_LIKE` | 点赞配额，默认 0（关），上限 5 |
 | `LINUXDO_KEEP_CF` / `LINUXDO_UA` | 可选：只有容器和浏览器**同出口**时才用，设 `1` 保留浏览器 `cf_clearance`，并把当时浏览器 UA 填进 `LINUXDO_UA`（三者必须配对；出口不一致别开） |
 | `KAFAN_COOKIE` | 卡饭论坛 Cookie（含 `r6pb_69df_auth`、`r6pb_69df_saltkey`） |
+| `KANXUE_COOKIE` | 看雪论坛 bbs.kanxue.com Cookie（整行复制，含以 `_auth`、`_saltkey` 结尾的两条） |
 | `ENSHAN_COOKIE` | 恩山无线论坛 Cookie（含 `rHEX_2132_auth`、`rHEX_2132_saltkey`，以及瑞数凭证 `wzws_cid`） |
 | `PAN946_EMAIL` / `PAN946_PASSWORD` | 盘就是六的登录邮箱 + 密码（推荐，每天自动登录，不会过期） |
 | `PAN946_COOKIE` | 盘就是六 Cookie（含 `bbs_uid`、`bbs_token`），不想填密码时用 |

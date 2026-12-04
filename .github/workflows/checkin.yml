@@ -52,6 +52,7 @@ jobs:
           WNFLB_COOKIE: ${{ secrets.WNFLB_COOKIE }}
           POJIE_COOKIE: ${{ secrets.POJIE_COOKIE }}
           KAFAN_COOKIE: ${{ secrets.KAFAN_COOKIE }}
+          KANXUE_COOKIE: ${{ secrets.KANXUE_COOKIE }}
           ENSHAN_COOKIE: ${{ secrets.ENSHAN_COOKIE }}
           TEKQART_COOKIE: ${{ secrets.TEKQART_COOKIE }}
           TEKQART_KEEP_CF: ${{ secrets.TEKQART_KEEP_CF }}
