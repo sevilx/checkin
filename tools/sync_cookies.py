@@ -33,7 +33,12 @@
     # 看看本机有哪些浏览器 profile
     python tools/sync_cookies.py --list
 
+    # 默认同步前会让 Firefox 打开目标站点续期；不想弹浏览器就关掉
+    python tools/sync_cookies.py --nas ... --sites linuxdo --no-renew
+
 读到的是 cookie 数据库副本，不会改动浏览器本身；Firefox 正在运行也能读。
+默认的"同步前续期"会用命令行让本机 Firefox 打开目标站点，等几秒让新 cookie
+写回数据库后再复制；这一步失败只会提示，不影响原有同步。
 """
 
 from __future__ import annotations
@@ -45,6 +50,7 @@ import json
 import os
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
@@ -79,6 +85,15 @@ DOMAINS: dict[str, tuple[str, ...]] = {
 SKIP_HINT = {"TY189": "账密登录站点，不需要同步 cookie"}
 
 STORE_NAME = "checkin-sync"
+
+# 同步前会话续期：只有能用固定公开 URL 触发续期的站点才放进来。
+# 没有配 URL 的站点一律不驱动浏览器，避免误伤（比如只在别的站点同步时弹窗）。
+RENEW_URLS: dict[str, str] = {
+    "LINUXDO": "https://linux.do/",
+}
+DEFAULT_RENEW_WAIT = 10  # 打开标签页后等 cookie 写进 sqlite/WAL 的秒数
+MAX_RENEW_WAIT = 120     # 上限，防止误传一个巨大值把计划任务卡死
+NO_RENEW_ENV = "CHECKIN_NO_RENEW"  # 无人值守环境可设成 1，无需改命令行
 
 
 # ---------------------------------------------------------------------- #
@@ -234,6 +249,99 @@ def discover_firefox(explicit: str | None = None) -> list[dict]:
         return (0 if item["default"] else 1, 0 if "default-release" in name else 1, -item["db"].stat().st_mtime)
 
     return sorted(candidates, key=rank)
+
+
+# ---------------------------------------------------------------------- #
+# 同步前会话续期（驱动 Firefox 自己访问站点）
+# ---------------------------------------------------------------------- #
+def discover_firefox_exe(explicit: str | None = None) -> Path | None:
+    """找到可执行的 firefox.exe；找不到返回 None（续期是增强，不是前提）。
+
+    查找顺序：命令行显式指定 → 本地配置 → 从已记住的 profile 反推便携版安装根
+    → 常见安装目录。全程只读文件系统，不启动进程、不抛异常。
+    """
+    candidates: list[Path] = []
+
+    def add(value: str | None) -> None:
+        if value and value.strip():
+            try:
+                candidates.append(Path(value.strip()).expanduser())
+            except (OSError, RuntimeError, ValueError):
+                pass  # 配置里写坏了也只当没配，绝不因此中断同步
+
+    add(explicit)
+    add(str(load_config().get("firefox_exe") or ""))
+
+    # 便携版：<安装根>/Profiles/<名字> 是 profile，exe 在 <安装根>/Firefox/firefox.exe
+    remembered = str(load_config().get("profile") or "")
+    if remembered:
+        profile_path = Path(remembered).expanduser()
+        add(str(profile_path / "firefox.exe"))
+        for parent in (profile_path, *profile_path.parents):
+            if parent.name.lower() == "profiles":
+                install = parent.parent
+                add(str(install / "Firefox" / "firefox.exe"))
+                add(str(install / "firefox.exe"))
+                break
+
+    for root_name in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"):
+        root = os.environ.get(root_name)
+        if not root:
+            continue
+        base = Path(root)
+        add(str(base / "RunningCheeseFirefox" / "Firefox" / "firefox.exe"))
+        add(str(base / "Mozilla Firefox" / "firefox.exe"))
+        add(str(base / "Firefox" / "firefox.exe"))
+
+    for candidate in candidates:
+        try:
+            if candidate.is_file():
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+def renew_sessions(
+    sites: set[str] | None,
+    explicit_exe: str | None = None,
+    wait_seconds: int = DEFAULT_RENEW_WAIT,
+) -> bool:
+    """复制 cookie 前让本机 Firefox 打开目标站点，触发服务端会话续期。
+
+    sites 为 None 表示"同步全部站点"，此时驱动所有配了 URL 的站点。
+    返回 True 表示确实驱动过浏览器，False 表示跳过。
+    任何失败（找不到 exe、进程起不来、等待被打断）都只提示不抛出，
+    调用方无条件继续原有同步流程。
+    """
+    selected = set(sites) if sites is not None else set(RENEW_URLS)
+    targets = [key for key in RENEW_URLS if key in selected]
+    if not targets:
+        _info("没有需要续期的站点，跳过浏览器驱动")
+        return False
+
+    exe = discover_firefox_exe(explicit_exe)
+    if exe is None:
+        _warn("没找到 firefox.exe，跳过会话续期（继续用已有 cookie 同步）")
+        return False
+
+    try:
+        delay = max(0, min(int(wait_seconds), MAX_RENEW_WAIT))
+    except (TypeError, ValueError):
+        delay = DEFAULT_RENEW_WAIT
+
+    try:
+        _info(f"会话续期：让 Firefox 打开 {'、'.join(targets)}，等 {delay} 秒写回 cookie ...")
+        # --new-tab：Firefox 已在跑就复用窗口开新标签，没跑就自然起一个新窗口。
+        # 不 wait()：GUI 进程不会退出，等它只会把计划任务卡死；固定 sleep 就是超时上限。
+        subprocess.Popen([str(exe), "--new-tab", *(RENEW_URLS[key] for key in targets)])
+        if delay:
+            time.sleep(delay)
+        _ok("会话续期完成，开始复制最新 cookie")
+        return True
+    except Exception as exc:  # noqa: BLE001 —— 续期失败绝不能阻断同步
+        _warn(f"会话续期失败，跳过（继续用已有 cookie 同步）：{type(exc).__name__}")
+        return False
 
 
 # ---------------------------------------------------------------------- #
@@ -531,10 +639,28 @@ def main(argv=None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="只显示会推什么，不发送")
     parser.add_argument("--check", action="store_true", help="推送后让 NAS 立刻验证登录态")
     parser.add_argument("--list", action="store_true", help="列出本机 Firefox profile")
+    parser.add_argument(
+        "--no-renew", action="store_true",
+        help="同步前不驱动 Firefox 访问站点续期（不想弹浏览器 / CI 用）",
+    )
+    parser.add_argument(
+        "--renew-wait", type=int, default=DEFAULT_RENEW_WAIT,
+        help=f"打开站点后等 cookie 写回的秒数（默认 {DEFAULT_RENEW_WAIT}，上限 {MAX_RENEW_WAIT}）",
+    )
+    parser.add_argument("--renew-exe", help="firefox.exe 路径（可选，默认自动发现）")
     args = parser.parse_args(argv)
 
     if args.list:
         return list_profiles()
+
+    # 站点筛选先算出来：续期只驱动真正要同步的站点。
+    wanted: set[str] | None = None
+    if args.sites:
+        wanted = {item.strip().upper() for item in args.sites.replace(" ", ",").split(",") if item.strip()}
+        unknown = sorted(wanted - set(DOMAINS) - set(SKIP_HINT))
+        if unknown:
+            _warn(f"不认识的站点：{'、'.join(unknown)}")
+            _info(f"可选：{'、'.join(sorted(DOMAINS))}")
 
     # 1) 找 cookie 数据
     if args.from_json:
@@ -553,6 +679,17 @@ def main(argv=None) -> int:
             _info("Edge / Chrome 用户：装 Cookie-Editor 扩展 → 导出 JSON → --from-json cookies.json")
             return 1
         picked = profiles[0]
+        # 同步前续期：只在 Firefox 复制路径、非 dry-run、未显式/环境关闭时尝试。
+        # --from-json / --list 走不到这里；--dry-run 绝不弹浏览器。
+        if not args.no_renew and not args.dry_run and os.environ.get(NO_RENEW_ENV) != "1":
+            try:
+                renew_sessions(
+                    sites=wanted,
+                    explicit_exe=args.renew_exe,
+                    wait_seconds=args.renew_wait,
+                )
+            except Exception as exc:  # noqa: BLE001 —— 双保险：续期任何意外都不阻断同步
+                _warn(f"会话续期异常，已跳过（继续用已有 cookie 同步）：{type(exc).__name__}")
         rows = rows_from_firefox(Path(picked["db"]))
         source = f"Firefox / {picked['name']}"
         # 便携版之类的自定义路径记下来，下次不用再传
@@ -564,15 +701,7 @@ def main(argv=None) -> int:
         _warn("cookie 库是空的（浏览器可能从没登录过这些站）")
         return 1
 
-    # 2) 按站点归拢
-    wanted = None
-    if args.sites:
-        wanted = {item.strip().upper() for item in args.sites.replace(" ", ",").split(",") if item.strip()}
-        unknown = sorted(wanted - set(DOMAINS) - set(SKIP_HINT))
-        if unknown:
-            _warn(f"不认识的站点：{'、'.join(unknown)}")
-            _info(f"可选：{'、'.join(sorted(DOMAINS))}")
-
+    # 2) 按站点归拢（wanted 已在前面算好，续期和这里共用同一份筛选）
     payload, _ = build_cookies(rows, wanted)
 
     _say("")
