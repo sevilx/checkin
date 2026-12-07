@@ -92,6 +92,17 @@ except Exception:  # noqa: BLE001
     def cookie_string(cookies: dict[str, str]) -> str:
         return "; ".join(f"{key}={value}" for key, value in cookies.items() if key)
 
+# 只回显这些字段名的"有/无"，绝不回显任何 cookie 值；字段名本身不是私密信息。
+# 覆盖：Discourse 登录令牌、CF 会话票据、linux.do 自定义会话票据。
+# 这样一条 --check-login 就能同时回答"票据齐不齐 / _t 在不在"，无需打印任何值。
+FIELD_PRESENCE = (
+    "_t",
+    "_forum_session",
+    "cf_clearance",
+    "linux_do_credit_session_id",
+    "linux_do_cdk_session_id",
+)
+
 IP_URL = "https://api.ipify.org?format=json"
 LINUXDO_SESSION_URL = "https://linux.do/session/current.json"
 IMPERSONATE = "chrome120"
@@ -360,15 +371,29 @@ def _check_login_state(
         print("  带登录态探测: SKIP（同步层 data/cookies.json 里没有 LINUXDO 的 Cookie）")
         return
 
-    # 只判断有没有 cf_clearance 这个键，不显示任何 cookie 值 / 完整键名列表
+    # 只判断白名单字段的"有/无"，不显示任何 cookie 值 / 完整键名列表。
+    # 一次性回答"票据齐不齐 / _t 在不在 / 有没有 cf_clearance"，且绝不回显值。
+    names: set[str] = set()
     try:
         from checkin.core import parse_cookie
 
-        names = parse_cookie(cookie).keys()
+        names = set(parse_cookie(cookie).keys())
         has_cf_clearance = "cf_clearance" in names
+        has_login_token = "_t" in names or "_forum_session" in names
+        ticket_names = ("linux_do_credit_session_id", "linux_do_cdk_session_id")
+        missing_tickets = [name for name in ticket_names if name not in names]
     except Exception:  # noqa: BLE001
         has_cf_clearance = False
+        has_login_token = False
+        missing_tickets = []
     print(f"  同步层 Cookie: 已读取（值不显示；含 cf_clearance={_yes(has_cf_clearance)}）")
+    presence = "、".join(f"{name}={'有' if name in names else '缺'}" for name in FIELD_PRESENCE)
+    print(f"  关键字段(只看有无): {presence}")
+    print(f"  登录令牌 _t/_forum_session: {_yes(has_login_token)}")
+    if missing_tickets:
+        print(f"  会话票据缺失: {'、'.join(missing_tickets)}（这份快照无登录态，签到必被拒；需在 Firefox 重新登录再同步）")
+    else:
+        print("  会话票据: 齐全")
 
     if cffi_requests is None:
         print("  带登录态探测: SKIP（curl_cffi 未安装，无法用与站点一致的指纹）")
@@ -419,6 +444,16 @@ def _check_login_state(
         "（两者都不是私密值）。若这里 HTTP 200 current_user=YES 而签到仍失败，"
         "差异多半在 cookie 新鲜度或请求时机，而非 UA / 指纹 / 请求头。"
     )
+    # keep_cf 是否该关：单次探测带 cf_clearance，无法自证；2x2 才是决定性判据。
+    if has_cf_clearance:
+        print(
+            "  keep_cf 判定: 同步层 Cookie 含 cf_clearance，本次探测按 keep_cf=1 的形态发出。"
+            "请加 --matrix 跑 2x2 再定，两个方向都可能："
+            "①「保留cf」成功而「丢弃cf」全败 → cf_clearance 有效且必需，把站点 keep_cf 保持为 1、"
+            "ua 填换票浏览器的 UA，无需重登（此时千万别关 keep_cf，否则真正签到会因丢掉 cf_clearance 被 403）；"
+            "②「保留cf」全败而「丢弃cf」能拿到 current_user → cf_clearance 与容器出口/UA 绑定失效，"
+            "把站点 keep_cf 设为 0 即可，无需重登。"
+        )
 
 
 def _check_login_matrix(proxy_map: dict[str, str] | None, ua: str = "") -> None:
@@ -480,7 +515,8 @@ def _check_login_matrix(proxy_map: dict[str, str] | None, ua: str = "") -> None:
             )
     print(
         "  判读: 只有某一种指纹成功 → UA / TLS 家族不匹配；"
-        "保留列全败而丢弃列成功 → cf_clearance 与出口/UA 绑定失效；"
+        "保留列成功而丢弃列全败 → cf_clearance 有效且必需，保持 keep_cf=1、ua 填换票浏览器 UA，无需重登；"
+        "保留列全败而丢弃列成功 → cf_clearance 与出口/UA 绑定失效，把 keep_cf 设为 0 即可，无需重登；"
         "两列全败 → 出口 IP / 节点信誉。"
     )
 

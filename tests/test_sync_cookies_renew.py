@@ -36,14 +36,19 @@ def fake_profiles() -> list[dict]:
 
 
 def fake_rows() -> list[dict]:
-    """假 cookie：值一律 FAKE，过期时间设在未来一小时。"""
+    """假 cookie：值一律 FAKE，票据齐全，过期时间设在未来一小时。"""
     return [
         {
             "domain": "linux.do",
-            "name": "_t",
+            "name": name,
             "value": "FAKE",
             "expiry": int(time.time()) + 3600,
         }
+        for name in (
+            "_t",
+            "cf_clearance",
+            *sync_cookies.SESSION_TICKETS["LINUXDO"],
+        )
     ]
 
 
@@ -159,6 +164,60 @@ class TestExeDiscovery(unittest.TestCase):
             sync_cookies, "load_config", return_value={"profile": str(self.profile)}
         ):
             self.assertEqual(sync_cookies.discover_firefox_exe(), self.exe)
+
+
+class TestSessionTicketIntegrity(unittest.TestCase):
+    """事故复盘：过期票据被 expiry 过滤丢掉，且过去只是静默推送。"""
+
+    # 真机 12-05 cookie 库里的原始值（Firefox 存毫秒；只放元数据，不含票据值）。
+    CDK_EXPIRY_MS = 1796434307197   # 2026-12-05 09:31:47，同步时已过期
+    CREDIT_EXPIRY_MS = 1796442476872  # 2026-12-05 11:47:56，同步时已过期
+
+    def test_firefox_millisecond_expiry_normalised_to_seconds(self):
+        self.assertEqual(
+            sync_cookies.normalise_expiry(self.CDK_EXPIRY_MS),
+            self.CDK_EXPIRY_MS // 1000,
+        )
+        self.assertEqual(sync_cookies.normalise_expiry(0), 0)
+
+    def test_expired_tickets_dropped_but_fresh_cookies_kept(self):
+        rows = [
+            {"domain": ".linux.do", "name": "cf_clearance", "value": "FAKE",
+             "expiry": sync_cookies.normalise_expiry(1828058593815)},
+            {"domain": ".linux.do", "name": "_t", "value": "FAKE",
+             "expiry": sync_cookies.normalise_expiry(1801706273354)},
+            {"domain": ".linux.do", "name": "linux_do_cdk_session_id", "value": "FAKE",
+             "expiry": sync_cookies.normalise_expiry(self.CDK_EXPIRY_MS)},
+            {"domain": ".linux.do", "name": "linux_do_credit_session_id", "value": "FAKE",
+             "expiry": sync_cookies.normalise_expiry(self.CREDIT_EXPIRY_MS)},
+        ]
+        payload, _ = sync_cookies.build_cookies(rows, {"LINUXDO"})
+        text = payload["LINUXDO"]["cookie"]
+        self.assertIn("cf_clearance", text)
+        self.assertIn("_t", text)
+        self.assertNotIn("linux_do_cdk_session_id", text)
+        self.assertNotIn("linux_do_credit_session_id", text)
+
+    def test_gaps_detected_and_logged_without_values(self):
+        payload = {
+            "LINUXDO": {
+                "cookie": "cf_clearance=FAKE; _t=FAKE; _ga=FAKE",
+                "expires": None,
+            }
+        }
+        gaps = sync_cookies.session_ticket_gaps(payload)
+        self.assertEqual(gaps["LINUXDO"], list(sync_cookies.SESSION_TICKETS["LINUXDO"]))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(sync_cookies, "store_dir", return_value=Path(tmp)):
+                sync_cookies.warn_to_log("测试告警，不含任何 cookie 值")
+            log = (Path(tmp) / sync_cookies.WARNING_LOG).read_text(encoding="utf-8")
+            self.assertIn("测试告警", log)
+            self.assertNotIn("FAKE", log)
+
+    def test_complete_payload_has_no_gaps(self):
+        cookie = "; ".join(f"{name}=FAKE" for name in sync_cookies.SESSION_TICKETS["LINUXDO"])
+        self.assertEqual(sync_cookies.session_ticket_gaps({"LINUXDO": {"cookie": cookie}}), {})
 
 
 if __name__ == "__main__":

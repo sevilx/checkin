@@ -258,8 +258,12 @@ class LinuxDo(Site):
         return (
             hint
             + "\n[keep_cf=1 注意] 本次实际保留了 cf_clearance 并使用了 ua 字段里的 UA；"
-            "上面 core 通用提示里关于“默认丢弃 cf_clearance”的说法对你不适用。"
             "请核对 ua 与换 cf_clearance 的浏览器是否一致、容器出口 IP 是否和浏览器一致。"
+            "决定性判定：在容器里跑 tools/diagnose_proxy.py --check-login --matrix，"
+            "两个方向都要看：「保留cf」成功而「丢弃cf」全败，说明 cf_clearance 有效且必需，"
+            "保持 keep_cf=1、ua 填换票浏览器 UA 即可，无需重登；"
+            "「保留cf」全败而「丢弃cf」能拿到 current_user，才是 cf_clearance 与出口失效，"
+            "把 keep_cf 设为 0 即可，通常不必重登；加 --check-login 时会只列关键字段的有无、不回显任何值。"
             "另外，上面第一条 cookie 新鲜度同样适用：会话 cookie 过期时，"
             "cf_clearance 保留得再对也过不了登录校验，记得先重新同步一次最新 Cookie。"
         )

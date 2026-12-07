@@ -91,6 +91,16 @@ STORE_NAME = "checkin-sync"
 RENEW_URLS: dict[str, str] = {
     "LINUXDO": "https://linux.do/",
 }
+
+# 会话票据：LinuxDo 的 *_session_id 大约一天就过期，而且过期后普通页面访问
+# 不会让站点重新签发（必须真的重新登录）。expiry 过滤会把它们丢掉，此时同步
+# 过去的是"没有登录票据"的快照，签到必然失败。计划任务用 pythonw 跑、没有
+# 控制台，所以这类异常必须落盘留痕，不能只在 stdout 里 warn 一下就过去。
+SESSION_TICKETS: dict[str, tuple[str, ...]] = {
+    "LINUXDO": ("linux_do_credit_session_id", "linux_do_cdk_session_id"),
+}
+WARNING_LOG = "sync-warnings.log"
+
 DEFAULT_RENEW_WAIT = 10  # 打开标签页后等 cookie 写进 sqlite/WAL 的秒数
 MAX_RENEW_WAIT = 120     # 上限，防止误传一个巨大值把计划任务卡死
 NO_RENEW_ENV = "CHECKIN_NO_RENEW"  # 无人值守环境可设成 1，无需改命令行
@@ -492,6 +502,45 @@ def build_cookies(rows: list[dict], wanted: set[str] | None = None) -> tuple[dic
     return payload, dropped
 
 
+def _cookie_names(text: str) -> set[str]:
+    """从 "a=1; b=2" 里取 cookie 名字；不依赖 checkin.core，保持本脚本零依赖。"""
+    names: set[str] = set()
+    for part in str(text or "").split(";"):
+        name = part.partition("=")[0].strip()
+        if name:
+            names.add(name)
+    return names
+
+
+def session_ticket_gaps(payload: dict[str, dict]) -> dict[str, list[str]]:
+    """检查关键会话票据是否齐全，返回 {站点: [缺失的票据名]}。
+
+    只检查 payload 里实际存在的站点：用户在浏览器里没登录过的站点不该报警。
+    这个检查是"发现问题"而非"阻断同步"——其它站点照常推送，但异常必须能被看见。
+    """
+    gaps: dict[str, list[str]] = {}
+    for key, names in SESSION_TICKETS.items():
+        item = payload.get(key)
+        if not item:
+            continue
+        present = _cookie_names(item.get("cookie", ""))
+        missing = [name for name in names if name not in present]
+        if missing:
+            gaps[key] = missing
+    return gaps
+
+
+def warn_to_log(text: str) -> None:
+    """把告警写进本机小配置目录：pythonw 计划任务没有控制台，stdout 没人看得到。"""
+    try:
+        path = store_dir() / WARNING_LOG
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {text}\n")
+    except OSError:
+        pass  # 日志失败绝不能影响同步本身
+
+
 # ---------------------------------------------------------------------- #
 # 推送
 # ---------------------------------------------------------------------- #
@@ -713,6 +762,19 @@ def main(argv=None) -> int:
 
     _say(f"匹配到 {len(payload)} 个站点：")
     describe(payload)
+
+    # 会话票据自检：过期票据已被 build_cookies 丢掉，此时静默推送等于白跑一趟。
+    # 明确告警并落盘（pythonw 无控制台），让"票据缺失"不再是一次无声失败。
+    gaps = session_ticket_gaps(payload)
+    for key, missing_tickets in gaps.items():
+        message = (
+            f"{key} 缺会话票据：{'、'.join(missing_tickets)}；"
+            "这份快照没有登录态，签到会被拒绝。"
+            "请在 Firefox 里重新登录该站点（打开首页不会重新签发过期票据），再重新同步。"
+        )
+        _warn(message)
+        warn_to_log(message)
+
     missing = sorted(set(DOMAINS) - set(payload) - (wanted or set()))
     if missing:
         _say("")

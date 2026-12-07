@@ -432,6 +432,23 @@ class Site:
             f"{name}→HTTP {code}" if isinstance(code, int) else f"{name}→{code}"
             for name, code in blocked
         )
+        # keep_cf=1 且确实保留了 cf_clearance 时，"默认已帮你丢掉"那句对当前用户不成立，
+        # 会和后追加的说明自相矛盾（用户实测反馈）。这里按实际配置择一措辞。
+        keep = parse_flag(self.account.get("keep_cf"))
+        has_cf = "cf_clearance" in parse_cookie(self.cookie).keys()
+        if keep and has_cf:
+            cf_item = (
+                "3) UA 与 cf_clearance 绑定：cf_clearance 和当时的出口 IP、UA 绑定，换台机器 / 换出口必然失效；"
+                "你开了 keep_cf=1、cf_clearance 实际被保留：请核对 ua 是否为换票那个浏览器的 UA、"
+                "容器出口是否和浏览器一致。到底该不该关，用 tools/diagnose_proxy.py --check-login --matrix 的 2x2 定夺："
+                "「保留cf」成功而「丢弃cf」全败说明 cf_clearance 有效且必需，保持 keep_cf=1、无需重登；"
+                "只有「保留cf」全败而「丢弃cf」成功才把它关掉（keep_cf=0）回到多指纹模式。\n"
+            )
+        else:
+            cf_item = (
+                "3) UA 与 cf_clearance 绑定：cf_clearance 和当时的出口 IP、UA 绑定，换台机器 / 换出口必然失效；"
+                "别把浏览器里的 cf_clearance 抄进来，本程序默认已经帮你丢掉了。\n"
+            )
         missing = (
             "\n当前环境没装 curl_cffi，只能用 requests 的默认 TLS 指纹，Cloudflare 一眼就能认出来；"
             "装上就多一层保障：pip install curl_cffi（Docker 镜像里已经预装）"
@@ -453,10 +470,8 @@ class Site:
             "但脚本用的是你粘贴时的同步快照 —— 今天有没有在浏览器里重新拿一次最新会话 cookie "
             "并重新同步过来？这一步成本最低，值得先做；\n"
             "2) 出口 IP / 节点信誉：机房 IP、云服务器、部分机场节点会被直接挑战，换家宽或换节点；\n"
-            "3) UA 与 cf_clearance 绑定：cf_clearance 和当时的出口 IP、UA 绑定，换台机器 / 换出口必然失效；"
-            "别把浏览器里的 cf_clearance 抄进来，本程序默认已经帮你丢掉了"
-            "（若你开了 keep_cf，请核对 ua 与当时浏览器一致、容器出口与浏览器一致）；\n"
-            f"4) 还是不行，就在设置页给这个站点单独配代理，走和浏览器同一个出口。"
+            + cf_item
+            + "4) 还是不行，就在设置页给这个站点单独配代理，走和浏览器同一个出口。"
             f"{missing}{version_note}"
         )
 

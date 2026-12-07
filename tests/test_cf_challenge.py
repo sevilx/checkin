@@ -145,17 +145,26 @@ class TestFingerprints(unittest.TestCase):
         self.assertIn("Sec-Fetch-Dest", out_chrome)
 
     def test_curl_cffi_version_parsing(self):
-        class Fake:
-            __version__ = "0.17.0b1"
+        # curl_cffi_version() 优先读顶层 _curl_cffi_pkg 的 __version__；本机装了
+        # curl_cffi 时它真实的 0.15.0 会盖住下面对 requests 子模块的桩，导致这条
+        # 与环境无关的解析测试在装了依赖的机器上必挂。清空顶层包再测解析逻辑，
+        # 退出时恢复，不影响同目录 test_version_read_from_top_level_package。
+        saved_pkg, saved_req = core._curl_cffi_pkg, core.cffi_requests
+        core._curl_cffi_pkg = None
+        try:
+            class Fake:
+                __version__ = "0.17.0b1"
 
-        core.cffi_requests = Fake
-        self.assertEqual(core.curl_cffi_version(), (0, 17, 0))
+            core.cffi_requests = Fake
+            self.assertEqual(core.curl_cffi_version(), (0, 17, 0))
 
-        class Old:
-            __version__ = "0.15.0"
+            class Old:
+                __version__ = "0.15.0"
 
-        core.cffi_requests = Old
-        self.assertEqual(core.curl_cffi_version(), (0, 15, 0))
+            core.cffi_requests = Old
+            self.assertEqual(core.curl_cffi_version(), (0, 15, 0))
+        finally:
+            core._curl_cffi_pkg, core.cffi_requests = saved_pkg, saved_req
 
 
 class TestExceptionVisibility(unittest.TestCase):
@@ -222,6 +231,22 @@ class TestCfHintWording(unittest.TestCase):
         self.assertIn("配代理", hint)
         self.assertIn("firefox155→HTTP 404", hint)
         self.assertIn("firefox154→HTTP 404", hint)
+
+    def test_core_hint_keep_cf_no_contradiction(self):
+        """keep_cf=1 且含 cf_clearance 时，core 通用提示不能再写"默认已丢掉"（用户实测反馈的措辞矛盾）。"""
+        kept = core.Site({"cookie": "_t=FAKE; cf_clearance=FAKE", "keep_cf": "1"}).cf_hint(
+            [("firefox155", 403), ("firefox154", 403)]
+        )
+        self.assertNotIn("默认已经帮你丢掉", kept)
+        self.assertIn("keep_cf=1", kept)
+        self.assertIn("keep_cf=0", kept)
+
+    def test_core_hint_default_still_says_dropped(self):
+        """默认（keep_cf 关）时仍保留"默认丢掉"那句，避免改变其它站点的既有提示。"""
+        default = core.Site({"cookie": "_t=FAKE; cf_clearance=FAKE"}).cf_hint(
+            [("firefox155", 403)]
+        )
+        self.assertIn("默认已经帮你丢掉", default)
 
     def test_429_hint_wording_unchanged(self):
         expected = (
@@ -401,6 +426,16 @@ class TestSigninFullHeaders(unittest.TestCase):
         real = core._fingerprint_headers(real, "firefox155")
         diag = diagnose_proxy._signin_headers("firefox155", FF_UA, kept_cf=True)
         self.assertEqual(diag, real)
+
+    def test_field_presence_whitelist_covers_tickets_and_token(self):
+        """--check-login 的字段白名单必须覆盖 _t 与两张会话票据，且不回显值。"""
+        from tools import diagnose_proxy
+
+        for name in ("_t", "_forum_session", "cf_clearance",
+                     "linux_do_credit_session_id", "linux_do_cdk_session_id"):
+            self.assertIn(name, diagnose_proxy.FIELD_PRESENCE)
+        # 白名单里只有字段名，不含任何值型占位符
+        self.assertTrue(all("=" not in name for name in diagnose_proxy.FIELD_PRESENCE))
 
     def test_matrix_is_opt_in(self):
         """--matrix 默认关闭；显式给出才开启。"""
