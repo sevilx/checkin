@@ -29,6 +29,20 @@ VERSION = 1
 # 瑞数 / Cloudflare 站点尤其短，这里取一个通用的偏保守值。
 STALE_HOURS = 48
 
+# 站点登录凭据：LinuxDo 是 Discourse 论坛，真正决定登录态的是 _t（HttpOnly 登录令牌，
+# 不是 CSRF token）或 _forum_session（会话 cookie），二者至少有一个即可；最终判据是
+# /session/current.json 的 current_user（见 sites/linuxdo.py 的 verify() / run()）。
+# 旧版检查的 linux_do_credit_session_id / linux_do_cdk_session_id 是积分商城 / CDK 的
+# 功能票据，12-08 实测缺这两张票时签到照样 200 成功、读到完整登录态数据，与登录态无关。
+# 语义是「任选其一」，不是「全都要有」；与 tools/sync_cookies.py 的 SESSION_TICKETS
+# 保持一致（那边是 Windows 侧独立工具，刻意不 import checkin，所以两边各留一份，
+# 不要只改其中一边）。
+SESSION_TICKETS: dict[str, tuple[str, ...]] = {
+    "LINUXDO": ("_t", "_forum_session"),
+}
+# 超过这个时长视为「隔夜旧快照」：会话票据的寿命就在一天量级。
+OVERNIGHT_HOURS = 12
+
 
 def path():
     return store.DATA_DIR / FILENAME
@@ -92,7 +106,52 @@ def _age_hours(stamp: str):
         moment = datetime.fromisoformat(stamp)
     except ValueError:
         return None
-    return round((datetime.now() - moment).total_seconds() / 3600, 1)
+    # 带时区的 ISO（...+00:00 / Z）会得到 aware datetime，必须换成同一基准的 now()
+    # 才能相减：拿 naive now() 去减会抛 TypeError，把可操作的失败提示替换成堆栈。
+    now = datetime.now(moment.tzinfo) if moment.tzinfo is not None else datetime.now()
+    return round((now - moment).total_seconds() / 3600, 1)
+
+
+def age_hours(key: str):
+    """同步层某站点 cookie 距上次同步的小时数；没有记录返回 None。"""
+    return _age_hours(synced_at(key))
+
+
+def freshness_note(key: str) -> str:
+    """一句话说明同步层 cookie 为什么可能不可信；不回显任何 cookie 值。
+
+    两个独立信号，任一命中就给提示（都不是确定性结论）：
+
+    * 登录凭据缺失：_t / _forum_session 都不在，可能没有登录态；
+      旧版误查的 credit / cdk 功能票据与论坛登录态无关，不再作为判据；
+    * 快照陈旧：隔夜的会话 cookie 可能已轮换。
+
+    真正是否登录由签到时 /session/current.json 的 current_user 实测决定。
+    供签到失败提示直接引用，让用户先做成本最低的"重新同步"，
+    不必拿旧快照反复改 UA / 换指纹瞎试。
+    """
+    item = entry(key)
+    if not item:
+        return ""
+    from .core import parse_cookie
+
+    cookies = parse_cookie(str(item.get("cookie") or ""))
+    names = SESSION_TICKETS.get(str(key).upper(), ())
+    missing_login = bool(names) and not any(name in cookies for name in names)
+    age = age_hours(key)
+    if not missing_login and (age is None or age < OVERNIGHT_HOURS):
+        return ""
+    reasons: list[str] = []
+    if missing_login:
+        reasons.append("登录凭据缺失（_t / _forum_session 都不在）")
+    if age is not None and age >= OVERNIGHT_HOURS:
+        reasons.append(f"快照隔夜未刷新（距上次同步 {age:g} 小时）")
+    return (
+        f"{str(key).upper()} 同步层 cookie：" + "、".join(reasons)
+        + "。这些只是排查线索，不代表一定登录失败——最终以签到时 "
+        "/session/current.json 的实测结果为准；若确实失败，"
+        "先在浏览器重新登录该站点并同步一次最新 Cookie，比改 UA / 换指纹更省时间。"
+    )
 
 
 def _cookie_names(cookie: str) -> list[str]:

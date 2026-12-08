@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import io
 import os
 import sys
 import tempfile
@@ -36,7 +37,7 @@ def fake_profiles() -> list[dict]:
 
 
 def fake_rows() -> list[dict]:
-    """假 cookie：值一律 FAKE，票据齐全，过期时间设在未来一小时。"""
+    """假 cookie：值一律 FAKE，登录凭据齐全，过期时间设在未来一小时。"""
     return [
         {
             "domain": "linux.do",
@@ -45,7 +46,6 @@ def fake_rows() -> list[dict]:
             "expiry": int(time.time()) + 3600,
         }
         for name in (
-            "_t",
             "cf_clearance",
             *sync_cookies.SESSION_TICKETS["LINUXDO"],
         )
@@ -167,7 +167,7 @@ class TestExeDiscovery(unittest.TestCase):
 
 
 class TestSessionTicketIntegrity(unittest.TestCase):
-    """事故复盘：过期票据被 expiry 过滤丢掉，且过去只是静默推送。"""
+    """登录凭据自检：只认真正决定登录态的 _t / _forum_session，不认功能票据。"""
 
     # 真机 12-05 cookie 库里的原始值（Firefox 存毫秒；只放元数据，不含票据值）。
     CDK_EXPIRY_MS = 1796434307197   # 2026-12-05 09:31:47，同步时已过期
@@ -180,7 +180,8 @@ class TestSessionTicketIntegrity(unittest.TestCase):
         )
         self.assertEqual(sync_cookies.normalise_expiry(0), 0)
 
-    def test_expired_tickets_dropped_but_fresh_cookies_kept(self):
+    def test_expired_feature_tickets_dropped_but_login_token_kept(self):
+        """12-08 的形态：功能票据过期被丢掉，_t 仍在，此时自检必须无缺口。"""
         rows = [
             {"domain": ".linux.do", "name": "cf_clearance", "value": "FAKE",
              "expiry": sync_cookies.normalise_expiry(1828058593815)},
@@ -197,11 +198,16 @@ class TestSessionTicketIntegrity(unittest.TestCase):
         self.assertIn("_t", text)
         self.assertNotIn("linux_do_cdk_session_id", text)
         self.assertNotIn("linux_do_credit_session_id", text)
+        self.assertEqual(sync_cookies.session_ticket_gaps(payload), {})
 
-    def test_gaps_detected_and_logged_without_values(self):
+    def test_gaps_detected_when_both_login_credentials_absent(self):
+        """新判据：_t / _forum_session 都不在才算缺口；功能票据在也没用。"""
         payload = {
             "LINUXDO": {
-                "cookie": "cf_clearance=FAKE; _t=FAKE; _ga=FAKE",
+                "cookie": (
+                    "cf_clearance=FAKE; _ga=FAKE; "
+                    "linux_do_credit_session_id=FAKE; linux_do_cdk_session_id=FAKE"
+                ),
                 "expires": None,
             }
         }
@@ -218,6 +224,43 @@ class TestSessionTicketIntegrity(unittest.TestCase):
     def test_complete_payload_has_no_gaps(self):
         cookie = "; ".join(f"{name}=FAKE" for name in sync_cookies.SESSION_TICKETS["LINUXDO"])
         self.assertEqual(sync_cookies.session_ticket_gaps({"LINUXDO": {"cookie": cookie}}), {})
+
+    def test_missing_feature_tickets_with_login_token_has_no_gaps(self):
+        """12-08 误报回归：缺 credit/cdk 但有 _t，不能告警。"""
+        payload = {"LINUXDO": {"cookie": "_t=FAKE; cf_clearance=FAKE"}}
+        self.assertEqual(sync_cookies.session_ticket_gaps(payload), {})
+
+    def test_forum_session_alone_has_no_gaps(self):
+        """判据是二选一：只有 _forum_session 也算有登录态。"""
+        payload = {"LINUXDO": {"cookie": "_forum_session=FAKE; cf_clearance=FAKE"}}
+        self.assertEqual(sync_cookies.session_ticket_gaps(payload), {})
+
+    def test_sync_warns_softly_only_when_login_credentials_absent(self):
+        """端到端桩测：告警措辞不再断言"签到会被拒绝"，且不回显值。"""
+        base = {"domain": "linux.do", "value": "FAKE", "expiry": int(time.time()) + 3600}
+
+        def run_with(names: tuple[str, ...]) -> str:
+            rows = [{**base, "name": name} for name in names]
+            out = io.StringIO()
+            with tempfile.TemporaryDirectory() as tmp, \
+                 mock.patch.dict(os.environ, {sync_cookies.NO_RENEW_ENV: "1"}), \
+                 mock.patch.object(sync_cookies, "store_dir", return_value=Path(tmp)), \
+                 mock.patch.object(sync_cookies, "discover_firefox", return_value=fake_profiles()), \
+                 mock.patch.object(sync_cookies, "rows_from_firefox", return_value=rows), \
+                 mock.patch.object(sync_cookies.sys, "stdout", out):
+                code = sync_cookies.main(["--dry-run", "--sites", "linuxdo"])
+            self.assertEqual(code, 0)
+            return out.getvalue()
+
+        good = run_with(("_t", "cf_clearance"))
+        self.assertNotIn("[!!]", good)
+        self.assertNotIn("FAKE", good)
+
+        bad = run_with(("cf_clearance", "linux_do_credit_session_id", "linux_do_cdk_session_id"))
+        self.assertIn("[!!]", bad)
+        self.assertIn("可能缺少登录态", bad)
+        self.assertNotIn("签到会被拒绝", bad)
+        self.assertNotIn("FAKE", bad)
 
 
 if __name__ == "__main__":

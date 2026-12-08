@@ -29,6 +29,7 @@ import random
 import re
 import time
 
+from .. import cookiesync
 from ..core import Line, Site, XHR_HEADERS, looks_blocked, parse_cookie, parse_flag
 
 BASE = "https://linux.do"
@@ -96,6 +97,17 @@ def _cf_blocked(resp) -> bool:
     return bool(ray or mitigated) or "cloudflare" in server
 
 
+def _freshness_tail() -> str:
+    """把同步层 cookie 的陈旧 / 缺登录凭据事实追加到失败提示末尾（不回显任何值）。
+
+    只读 data/cookies.json 的时间戳与登录凭据名有无，不发任何网络请求；
+    同步层正常时返回空串，成功路径完全不受影响。
+    只给排查线索，登录态最终以 /session/current.json 的实测结果为准。
+    """
+    note = cookiesync.freshness_note("LINUXDO")
+    return f"\n[同步层 cookie 自检] {note}" if note else ""
+
+
 def _cf_block_message(status: int, kept_cf: bool = False) -> str:
     """与挑战性质匹配的可操作提示（复用 core.cf_hint 的思路）。
 
@@ -125,6 +137,7 @@ def _cf_block_message(status: int, kept_cf: bool = False) -> str:
         "节点不干净就换一个；\n"
         + cf_item
         + "4) 容器里代理可能没生效，可用 tools/diagnose_proxy.py 先看连通性和出口 IP。"
+        + _freshness_tail()
     )
 
 
@@ -254,7 +267,7 @@ class LinuxDo(Site):
         hint = super().cf_hint(blocked)
         keep = _flag(self.account.get("keep_cf"))
         if not (keep and self.has_cf_clearance):
-            return hint
+            return hint + _freshness_tail()
         return (
             hint
             + "\n[keep_cf=1 注意] 本次实际保留了 cf_clearance 并使用了 ua 字段里的 UA；"
@@ -266,6 +279,7 @@ class LinuxDo(Site):
             "把 keep_cf 设为 0 即可，通常不必重登；加 --check-login 时会只列关键字段的有无、不回显任何值。"
             "另外，上面第一条 cookie 新鲜度同样适用：会话 cookie 过期时，"
             "cf_clearance 保留得再对也过不了登录校验，记得先重新同步一次最新 Cookie。"
+            + _freshness_tail()
         )
 
     # ------------------------------------------------------------------ #
@@ -612,6 +626,7 @@ class LinuxDo(Site):
                 + cf_session_hint
                 + "4) 以上都排除后仍不行，才考虑 _t 本身失效（改密码 / 手动退出 / 换设备都会让它失效）："
                 "那时再重新登录一次并复制完整 Cookie。"
+                + _freshness_tail()
             )
         raise RuntimeError(f"登录校验失败 HTTP {resp.status_code}")
 

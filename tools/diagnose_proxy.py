@@ -93,8 +93,9 @@ except Exception:  # noqa: BLE001
         return "; ".join(f"{key}={value}" for key, value in cookies.items() if key)
 
 # 只回显这些字段名的"有/无"，绝不回显任何 cookie 值；字段名本身不是私密信息。
-# 覆盖：Discourse 登录令牌、CF 会话票据、linux.do 自定义会话票据。
-# 这样一条 --check-login 就能同时回答"票据齐不齐 / _t 在不在"，无需打印任何值。
+# 覆盖：Discourse 登录令牌、CF 会话票据、linux.do 自定义功能票据（积分商城 / CDK）。
+# 这样一条 --check-login 就能同时回答"关键字段在不在 / _t 在不在"，无需打印任何值。
+# 注意：积分商城 / CDK 票据与论坛签到登录态无关，缺它们不算没有登录态。
 FIELD_PRESENCE = (
     "_t",
     "_forum_session",
@@ -372,7 +373,7 @@ def _check_login_state(
         return
 
     # 只判断白名单字段的"有/无"，不显示任何 cookie 值 / 完整键名列表。
-    # 一次性回答"票据齐不齐 / _t 在不在 / 有没有 cf_clearance"，且绝不回显值。
+    # 一次性回答"_t 在不在 / 有没有 cf_clearance / 功能票据齐不齐"，且绝不回显值。
     names: set[str] = set()
     try:
         from checkin.core import parse_cookie
@@ -380,6 +381,8 @@ def _check_login_state(
         names = set(parse_cookie(cookie).keys())
         has_cf_clearance = "cf_clearance" in names
         has_login_token = "_t" in names or "_forum_session" in names
+        # 积分商城 / CDK 功能票据：12-08 实测缺失时签到照样 200 成功、读到完整登录态
+        # 数据，因此这里只作信息展示，不再断言"无登录态 / 签到必被拒"。
         ticket_names = ("linux_do_credit_session_id", "linux_do_cdk_session_id")
         missing_tickets = [name for name in ticket_names if name not in names]
     except Exception:  # noqa: BLE001
@@ -391,9 +394,10 @@ def _check_login_state(
     print(f"  关键字段(只看有无): {presence}")
     print(f"  登录令牌 _t/_forum_session: {_yes(has_login_token)}")
     if missing_tickets:
-        print(f"  会话票据缺失: {'、'.join(missing_tickets)}（这份快照无登录态，签到必被拒；需在 Firefox 重新登录再同步）")
+        print(f"  功能票据(积分/CDK，与签到登录态无关)缺: {'、'.join(missing_tickets)}；"
+              "登录态以 /session/current.json 实测为准")
     else:
-        print("  会话票据: 齐全")
+        print("  功能票据(积分/CDK): 齐全（与签到登录态无关）")
 
     if cffi_requests is None:
         print("  带登录态探测: SKIP（curl_cffi 未安装，无法用与站点一致的指纹）")

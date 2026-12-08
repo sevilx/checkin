@@ -92,12 +92,16 @@ RENEW_URLS: dict[str, str] = {
     "LINUXDO": "https://linux.do/",
 }
 
-# 会话票据：LinuxDo 的 *_session_id 大约一天就过期，而且过期后普通页面访问
-# 不会让站点重新签发（必须真的重新登录）。expiry 过滤会把它们丢掉，此时同步
-# 过去的是"没有登录票据"的快照，签到必然失败。计划任务用 pythonw 跑、没有
-# 控制台，所以这类异常必须落盘留痕，不能只在 stdout 里 warn 一下就过去。
+# 登录凭据自检：LinuxDo 是 Discourse 论坛，真正决定登录态的是 _t（HttpOnly 登录令牌，
+# 从「网络 → 请求标头 → Cookie」整行复制，不是 CSRF token）或 _forum_session（会话 cookie），
+# 二者至少有一个就能登录；最终判据是站点 /session/current.json 的 current_user。
+# 旧版检查的 linux_do_credit_session_id / linux_do_cdk_session_id 是积分商城 / CDK 的
+# 功能票据，12-08 实测缺这两张票时签到照样 200 成功、读到完整登录态数据，与论坛登录态无关。
+# 语义是「任选其一」，不是「全都要有」——只判断这些名字是否至少一个出现在快照里。
+# 与 checkin/cookiesync.py 的 SESSION_TICKETS 保持一致（本脚本刻意不 import checkin，
+# 所以两边各留一份同名常量，不要只改其中一边）。
 SESSION_TICKETS: dict[str, tuple[str, ...]] = {
-    "LINUXDO": ("linux_do_credit_session_id", "linux_do_cdk_session_id"),
+    "LINUXDO": ("_t", "_forum_session"),
 }
 WARNING_LOG = "sync-warnings.log"
 
@@ -513,7 +517,12 @@ def _cookie_names(text: str) -> set[str]:
 
 
 def session_ticket_gaps(payload: dict[str, dict]) -> dict[str, list[str]]:
-    """检查关键会话票据是否齐全，返回 {站点: [缺失的票据名]}。
+    """检查站点快照是否至少有一个登录凭据，返回 {站点: [被检查的凭据名]}。
+
+    语义是「任选其一」：SESSION_TICKETS 里的名字只要有一个出现就算有登录态，
+    全部都不在才算缺口（Discourse 的 _t 与 _forum_session 任意一个都能维持登录）。
+    返回值里的 list 是被检查过的凭据名，供提示语引用，不是「每个名字都缺」。
+    积分商城 / CDK 的功能票据不在此列，缺它们不代表没有登录态。
 
     只检查 payload 里实际存在的站点：用户在浏览器里没登录过的站点不该报警。
     这个检查是"发现问题"而非"阻断同步"——其它站点照常推送，但异常必须能被看见。
@@ -524,9 +533,8 @@ def session_ticket_gaps(payload: dict[str, dict]) -> dict[str, list[str]]:
         if not item:
             continue
         present = _cookie_names(item.get("cookie", ""))
-        missing = [name for name in names if name not in present]
-        if missing:
-            gaps[key] = missing
+        if not any(name in present for name in names):
+            gaps[key] = list(names)
     return gaps
 
 
@@ -763,14 +771,15 @@ def main(argv=None) -> int:
     _say(f"匹配到 {len(payload)} 个站点：")
     describe(payload)
 
-    # 会话票据自检：过期票据已被 build_cookies 丢掉，此时静默推送等于白跑一趟。
-    # 明确告警并落盘（pythonw 无控制台），让"票据缺失"不再是一次无声失败。
+    # 登录凭据自检：过期凭据已被 build_cookies 丢掉，此时静默推送等于白跑一趟。
+    # 明确告警并落盘（pythonw 无控制台）；只提示"可能缺登录态"，不替
+    # /session/current.json 下"签到必被拒"的确定性结论（12-08 已实证推翻）。
     gaps = session_ticket_gaps(payload)
-    for key, missing_tickets in gaps.items():
+    for key, names in gaps.items():
         message = (
-            f"{key} 缺会话票据：{'、'.join(missing_tickets)}；"
-            "这份快照没有登录态，签到会被拒绝。"
-            "请在 Firefox 里重新登录该站点（打开首页不会重新签发过期票据），再重新同步。"
+            f"{key} 快照里没找到登录凭据（{'、'.join(names)} 都不在）："
+            "这份快照可能缺少登录态，签到可能失败。"
+            "请在浏览器里重新登录该站点，再重新同步一次最新 Cookie。"
         )
         _warn(message)
         warn_to_log(message)
