@@ -27,6 +27,7 @@ Referer 指向答题页。
 from __future__ import annotations
 
 import re
+from html import unescape
 
 from ..core import Line, NAV_HEADERS, XHR_HEADERS, Site, looks_blocked, parse_cookie
 
@@ -47,6 +48,11 @@ DONE_HINTS = (
     "今天已经签到", "今日已签到", "您已签到", "已经签到过", "重复签到",
     "今天已签", "今日已签", "请勿重复签到", "签过到",
 )
+# 「重复签到 / 请勿重复签到」在规则说明区也会出现（如「签到后请勿重复签到」），
+# 解码后会把规则页误判成「今日已签到」。它们只在严格文本上匹配（沿用基线行为），
+# 不进入解码后的排他播报匹配。其余词组都是排他播报，解码只会增加命中率。
+DONE_HINTS_RULE_LIKE = ("重复签到", "请勿重复签到")
+DONE_HINTS_DECODED = tuple(h for h in DONE_HINTS if h not in DONE_HINTS_RULE_LIKE)
 # <input type='radio' name='choice[]' value='4'> —— 属性顺序兼容，取非 0 的合法选项值
 CHOICE_VALUE = re.compile(
     r"""<input\b[^>]*name\s*=\s*['"]choice\[\]['"][^>]*?value\s*=\s*['"](\d+)['"]"""
@@ -114,7 +120,28 @@ class CHDBits(Site):
 
     @staticmethod
     def _plain(html: str) -> str:
+        """严格文本：只去标签 + 压缩空白，**不解码实体**。
+
+        规则说明区的软文案（「连续签到」「获得 5 魔力值」）也用这份文本判据。
+        站点用 ``&nbsp;`` 排版，未解码的实体天然把这些词隔开，避免把规则页误判成功。
+        QUESTION_ID / CHOICE_VALUE / USERCOMMENT 仍对原始 html 匹配，不改。
+        """
         return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html or "")).strip()
+
+    @staticmethod
+    def _plain_decoded(html: str) -> str:
+        """解码版：去标签 → 解码实体 → 压缩空白 → 合并汉字之间的视觉间距。
+
+        **只给排他播报用**（DONE_HINTS_DECODED / EXPLICIT_OK_HINTS）：
+        这类文案不会出现在静态规则说明区，解码+合并空白只会提高命中率
+        （用户实测「今天&nbsp;已经&nbsp;签过&nbsp;到了」即靠它识别），不会引入误报。
+        ``unescape`` 把 ``&nbsp;`` 变成 U+00A0（Python 3 里算 ``\\s``），
+        随后的 ``\\s+`` 折叠成普通空格；「签过 到」仍被空格隔开，故再合并
+        「汉字 + 空白 + 汉字」之间的空白。数字与汉字之间的空格保留。
+        """
+        decoded = unescape(html or "").replace("\xa0", " ")
+        collapsed = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", decoded)).strip()
+        return re.sub(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])", "", collapsed)
 
     @staticmethod
     def _question_id(html: str) -> str:
@@ -193,7 +220,11 @@ class CHDBits(Site):
         qid = self._question_id(html)
         if not qid:
             plain = self._plain(html)
-            if any(hint in plain for hint in DONE_HINTS):
+            # 排他播报才允许解码；规则页的「请勿重复签到」只在严格文本上匹配。
+            decoded = self._plain_decoded(html)
+            if any(hint in plain for hint in DONE_HINTS) or any(
+                hint in decoded for hint in DONE_HINTS_DECODED
+            ):
                 return [Line("签到", "今日已签到")]
             raise RuntimeError(
                 "答题页里找不到 questionid（它由服务端随机生成）。"
@@ -233,13 +264,16 @@ class CHDBits(Site):
         self._guard(post, body, "提交「不会」签到")
 
         post_url = str(getattr(post, "url", "") or "").lower()
-        result = self._plain(body)
+        result = self._plain(body)              # 严格文本：软文案 / MAGIC / CONSEC 继续用它
+        decoded = self._plain_decoded(body)     # 只给排他播报（DONE_HINTS / EXPLICIT_OK_HINTS）
         if "login.php" in post_url or self._looks_login(body):
             raise RuntimeError("提交签到时登录态失效（被导向登录页），Cookie 已失效，重新复制一次")
         if any(hint in result for hint in LOGIN_HINTS):
             raise RuntimeError(f"签到被拒：{result[:160] or '需要登录'} —— Cookie 已失效，重新复制一次")
 
-        if any(hint in result for hint in DONE_HINTS):
+        if any(hint in result for hint in DONE_HINTS) or any(
+            hint in decoded for hint in DONE_HINTS_DECODED
+        ):
             lines.append(Line("签到", "今日已签到"))
             return lines
 
@@ -251,7 +285,7 @@ class CHDBits(Site):
         # 2) 软文案（连续签到…）和「获得 N 魔力」数字型提示，规则说明区里也有，
         #    只有在没返回新题表单时才算成功，否则就是换题页上的规则说明。
         # 都取不到时按保守处理：宁可报「没生效」让用户手动确认，也不谎报成功导致漏签。
-        explicit_ok = any(hint in result for hint in EXPLICIT_OK_HINTS)
+        explicit_ok = any(hint in decoded for hint in EXPLICIT_OK_HINTS)
         soft_ok = (any(hint in result for hint in SOFT_OK_HINTS) or bool(gain)) and not new_form
         strong_ok = explicit_ok or soft_ok
         if new_form and not strong_ok:
@@ -294,6 +328,9 @@ class CHDBits(Site):
         if self._question_id(html):
             return True, "Cookie 有效（能取到今日题目）"
         plain = self._plain(html)
-        if any(hint in plain for hint in DONE_HINTS):
+        decoded = self._plain_decoded(html)
+        if any(hint in plain for hint in DONE_HINTS) or any(
+            hint in decoded for hint in DONE_HINTS_DECODED
+        ):
             return True, "Cookie 有效（今天已签到）"
         return False, f"检测失败：答题页既没有题目也没有已签到提示（{plain[:120] or '空'}）"
