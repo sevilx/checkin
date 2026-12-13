@@ -4,6 +4,7 @@
 用法：
     python main.py                     # 跑所有已配置站点
     python main.py --site v2ex,nodeseek
+    python main.py --exclude-site linuxdo   # 定时链路跳过这些站点（手动 --site 优先）
     python main.py --list              # 看支持哪些站点、要配哪些环境变量
     python main.py --no-notify --debug # 本地调试：不推送、打印详情
 """
@@ -137,6 +138,10 @@ def main(argv: list[str] | None = None) -> int:
     _setup_stdout()
     parser = argparse.ArgumentParser(description="多站点自动签到")
     parser.add_argument("--site", help="只跑指定站点，逗号分隔，如 v2ex,nodeseek")
+    parser.add_argument(
+        "--exclude-site",
+        help="定时运行要跳过的站点，逗号分隔；显式传了 --site 时不生效",
+    )
     parser.add_argument("--list", action="store_true", help="列出支持的站点")
     parser.add_argument("--no-notify", action="store_true", help="不推送通知")
     parser.add_argument("--no-store", action="store_true", help="不写 data/status.json（面板就没数据）")
@@ -154,14 +159,24 @@ def main(argv: list[str] | None = None) -> int:
     file_cfg = load_file_config()
 
     picked: list[str] | None = None
+    excluded: set[str] = set()
     if args.site:
         picked = [item.strip().lower() for item in args.site.split(",") if item.strip()]
     else:
         picked = enabled_sites()
+        # --exclude-site 只在没有显式 --site 时生效：手动指定站点优先级最高，
+        # 不能被面板上的定时开关改写。scheduler 是这条参数的唯一实际调用方。
+        excluded = {item.strip().lower() for item in (args.exclude_site or "").split(",") if item.strip()}
+        if excluded:
+            base = picked if picked is not None else list(BY_KEY)
+            picked = [key for key in base if key not in excluded]
+            print(f"[checkin] 定时跳过站点：{', '.join(sorted(excluded & set(base)))}")
 
     targets = []
     for site_cls in SITES:
-        if picked and site_cls.key.lower() not in picked:
+        # 用 `is not None` 而不是真值判断：全部站点被排除时 picked=[]，
+        # 绝不能退化成「跑全部」。
+        if picked is not None and site_cls.key.lower() not in picked:
             continue
         targets.append(site_cls)
 
@@ -189,6 +204,9 @@ def main(argv: list[str] | None = None) -> int:
             print(redact(result.text(), secrets))
 
     if not results:
+        if not targets and excluded:
+            print("[checkin] 所有站点都不参与本轮定时运行，跳过。")
+            return 0
         print("\n[checkin] 没有任何站点被配置，退出。先用 --list 看要配哪些变量。")
         return 0
 

@@ -116,3 +116,44 @@ def set_proxies(global_proxy_value: str | None = None, sites: dict | None = None
         proxy["sites"] = current
     data["proxy"] = proxy
     save(data)
+
+
+# ---------------------------------------------------------------------- #
+# 定时运行的站点排除集合
+# ---------------------------------------------------------------------- #
+# 读取方只有两个：checkin/scheduler.py（决定定时那轮跳过谁）和
+# panel/server.py 的 schedule_payload()（把当前开关状态回显给设置页）。
+# 面板「立即签到」和开机脚本走 panel/server.py:trigger_run()，完全不读这个键。
+# 独立放在顶层，不放 schedule 段里，避免 schedule.save() 覆盖时间表时把它一起抹掉。
+AUTO_RUN_EXCLUDE_KEY = "auto_run_exclude"
+
+
+def auto_run_excluded() -> list[str]:
+    """读「不参与定时运行」的小写站点 key；默认空列表 = 全部参与。
+
+    读取时做容错：即使 settings.json 被手工改坏（不是列表、含空值/重复项），
+    也不能让调度器在定时那一刻崩掉。
+    """
+    raw = load().get(AUTO_RUN_EXCLUDE_KEY)
+    if not isinstance(raw, (list, tuple, set)):
+        return []
+    keys: list[str] = []
+    for item in raw:
+        key = str(item).strip().lower()
+        if key and key not in keys:
+            keys.append(key)
+    return sorted(keys)
+
+
+def set_auto_run_excluded(keys) -> None:
+    """保存排除集合；传空集合会删掉这个键，让默认配置形态保持原样。
+
+    站点 key 的合法性由面板用 BY_KEY 校验；这里只负责规范化，便于脚本与测试直接写入。
+    """
+    cleaned = sorted({str(key).strip().lower() for key in (keys or []) if str(key).strip()})
+    data = load()
+    if cleaned:
+        data[AUTO_RUN_EXCLUDE_KEY] = cleaned
+    else:
+        data.pop(AUTO_RUN_EXCLUDE_KEY, None)
+    save(data)

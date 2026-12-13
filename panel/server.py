@@ -291,6 +291,8 @@ def schedule_payload() -> dict:
         "times": cfg["times"],
         "source": cfg["source"],
         "env_run_at": os.environ.get("RUN_AT", ""),
+        # 「参与定时」开关的当前状态：这些 key 只从定时链路剔除，手动触发不受影响。
+        "exclude": cfgstore.auto_run_excluded(),
         "next_run": nxt.isoformat(timespec="minutes") if nxt else None,
         "now": now.isoformat(timespec="minutes"),
         "timezone": time.strftime("%Z"),
@@ -413,6 +415,23 @@ def save_site_accounts(key: str, incoming: list) -> tuple[bool, str]:
     if merged:
         return True, f"{site_cls.name} 已保存 {len(merged)} 个账号"
     return True, f"{site_cls.name} 已清空，改用 .env / config.json 的配置"
+
+
+def save_auto_run_excluded(raw) -> list[str]:
+    """保存「不参与定时运行」的站点集合。
+
+    只接受 BY_KEY 里已知的站点 key（大小写不敏感），未知 key 一律忽略，
+    避免前端或手工请求把任意字符串写进 settings.json。返回实际保存的结果。
+    """
+    if not isinstance(raw, (list, tuple, set)):
+        return cfgstore.auto_run_excluded()
+    valid = {
+        key
+        for key in (str(item).strip().lower() for item in raw)
+        if key in BY_KEY
+    }
+    cfgstore.set_auto_run_excluded(valid)
+    return cfgstore.auto_run_excluded()
 
 
 def check_account(key: str, index) -> tuple[str, str]:
@@ -755,7 +774,18 @@ class Handler(BaseHTTPRequestHandler):
                         None if global_value is None else str(global_value),
                         site_values if isinstance(site_values, dict) else None,
                     )
-                summary = "；".join(notices[:3]) if notices else "已保存，下次签到生效"
+                auto_exclude = body.get("auto_run_exclude")
+                if auto_exclude is not None and not isinstance(auto_exclude, list):
+                    self._json({"ok": False, "message": "auto_run_exclude 格式不对"}, 400)
+                    return
+                if auto_exclude is not None:
+                    save_auto_run_excluded(auto_exclude)
+                if notices:
+                    summary = "；".join(notices[:3])
+                elif auto_exclude is not None:
+                    summary = "已保存站点定时参与设置，下次定时运行生效"
+                else:
+                    summary = "已保存，下次签到生效"
                 self._json({"ok": True, "message": summary, "settings": build_settings_payload()})
                 return
 

@@ -27,7 +27,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import schedule, store
+from . import schedule, settings, store
 
 ROOT = Path(__file__).resolve().parent.parent
 STATE_FILE = "schedule_state.json"
@@ -69,10 +69,18 @@ def run_checkin(source: str) -> int:
     store.ensure_dir()
     log_path = store.DATA_DIR / "last-run.log"
 
+    # 站点级「参与定时」开关只在这条链路上生效。面板「立即签到」和开机脚本走的是
+    # panel/server.py:trigger_run()，它自己 Popen main.py、不经过这里，因此跑全站点。
+    cmd = [sys.executable, "-u", "main.py"]
+    excluded = settings.auto_run_excluded()
+    if excluded:
+        cmd.extend(["--exclude-site", ",".join(excluded)])
+        _log(f"本轮定时跳过站点：{', '.join(excluded)}")
+
     try:
         with open(log_path, "wb") as log:
             code = subprocess.call(
-                [sys.executable, "-u", "main.py"],
+                cmd,
                 cwd=str(ROOT),
                 env=env,
                 stdout=log,
