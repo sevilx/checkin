@@ -157,3 +157,47 @@ def set_auto_run_excluded(keys) -> None:
     else:
         data.pop(AUTO_RUN_EXCLUDE_KEY, None)
     save(data)
+
+
+# ---------------------------------------------------------------------- #
+# 站点级「彻底停用」集合
+# ---------------------------------------------------------------------- #
+# 与 auto_run_exclude 完全独立，不要混用：
+#   auto_run_exclude 只让站点跳过定时，手动「立即签到」和开机脚本照跑；
+#   disabled_sites 是硬开关，在 main.py 无条件生效，三条签到路径都不跑。
+# 同样放在 settings.json 顶层，避免被 schedule.save() 覆盖。
+DISABLED_SITES_KEY = "disabled_sites"
+
+
+def disabled_sites() -> list[str]:
+    """读「彻底停用」的小写站点 key；默认空列表 = 全部站点照常跑。
+
+    读取容错与 auto_run_excluded() 一致：settings.json 被手工改坏时，
+    也不能让 main.py 在筛选站点那一刻崩掉。
+    """
+    raw = load().get(DISABLED_SITES_KEY)
+    if not isinstance(raw, (list, tuple, set)):
+        return []
+    keys: list[str] = []
+    for item in raw:
+        # 非字符串（例如手工改出的 null）不能变成 "none" 这种假站点 key。
+        if not isinstance(item, str):
+            continue
+        key = item.strip().lower()
+        if key and key not in keys:
+            keys.append(key)
+    return sorted(keys)
+
+
+def set_disabled_sites(keys) -> None:
+    """保存停用集合；传空集合会删掉这个键，让默认配置形态保持原样。
+
+    站点 key 的合法性由面板用 BY_KEY 校验；这里只负责规范化，便于脚本与测试直接写入。
+    """
+    cleaned = sorted({key.strip().lower() for key in (keys or []) if isinstance(key, str) and key.strip()})
+    data = load()
+    if cleaned:
+        data[DISABLED_SITES_KEY] = cleaned
+    else:
+        data.pop(DISABLED_SITES_KEY, None)
+    save(data)

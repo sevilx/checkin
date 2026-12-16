@@ -59,11 +59,19 @@
   .badge.none { background: transparent; color: var(--muted); border: 1px dashed var(--line); }
   .badge.sync { background: var(--ok-bg); color: var(--ok); }
   .badge.auto-off { background: var(--warn-bg); color: var(--warn); }
+  .badge.disabled { background: var(--bad-bg); color: var(--bad); }
   .card > .top .autorun {
     display: inline-flex; align-items: center; gap: 5px; font-size: 12px;
     color: var(--muted); cursor: pointer;
   }
   .card > .top .autorun input { margin: 0; }
+  .card > .top .enabled {
+    display: inline-flex; align-items: center; gap: 5px; font-size: 12px;
+    color: var(--muted); cursor: pointer;
+  }
+  .card > .top .enabled input { margin: 0; }
+  .card.site.site-disabled > .top .name { color: var(--muted); text-decoration: line-through; }
+  .card.site.site-disabled > .body { opacity: .62; }
   pre.cmd {
     background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
     padding: 10px 12px; margin: 12px 0 0; font-size: 12px; overflow-x: auto;
@@ -188,6 +196,15 @@
   </div>
 
   <div class="card">
+    <div class="top"><span class="name">站点启用状态</span><span class="meta" id="disabledMeta"></span></div>
+    <div class="body">
+      <p class="hint">每个站点卡片上的「启用」开关是<strong>彻底停用</strong>：取消勾选后，定时签到、面板「立即签到」和开机脚本都不会再签到这个站点。以后站点恢复了，重新勾上就能启用。</p>
+      <p class="hint warn">和「参与定时」的区别：「参与定时」只让该站点跳过定时，手动「立即签到」和开机脚本仍会签到；「启用」关掉则是所有路径都不签到。两个开关互不影响。</p>
+      <div class="row-actions"><button id="disabledSitesSave" type="button">保存站点启用状态</button></div>
+    </div>
+  </div>
+
+  <div class="card">
     <div class="top"><span class="name">代理</span><span class="meta">留空 = 直连；支持 http / https / socks5 / socks5h</span></div>
     <div class="body">
       <label class="f"><span>全局代理</span><input id="proxyGlobal" placeholder="http://192.168.1.2:7890"></label>
@@ -281,10 +298,15 @@
     var toggle = '<label class="autorun" title="关闭后只跳过定时签到；手动“立即签到”和开机脚本仍会跑这个站点">' +
       '<input type="checkbox" class="auto-run"' + (autoOn ? ' checked' : '') + '>参与定时</label>' +
       '<span class="badge auto-off" data-auto-badge' + (autoOn ? ' hidden' : '') + '>定时已跳过</span>';
-    return '<div class="card site" data-key="' + esc(site.key) + '">' +
+    var disabled = (DATA && DATA.schedule && DATA.schedule.disabled) || [];
+    var enabled = disabled.indexOf(String(site.key).toLowerCase()) < 0;
+    var enableToggle = '<label class="enabled" title="取消勾选后彻底停用：定时、手动“立即签到”和开机脚本都不会再签到这个站点；重新勾上即可恢复">' +
+      '<input type="checkbox" class="site-enabled"' + (enabled ? ' checked' : '') + '>启用</label>' +
+      '<span class="badge disabled" data-disabled-badge' + (enabled ? ' hidden' : '') + '>已停用</span>';
+    return '<div class="card site' + (enabled ? '' : ' site-disabled') + '" data-key="' + esc(site.key) + '">' +
       '<div class="top"><span class="name">' + esc(site.name) + '</span>' +
       '<span class="meta">' + esc(site.key) + '</span>' +
-      '<span class="badge' + badgeClass + '">' + esc(source) + '</span>' + toggle + '</div>' +
+      '<span class="badge' + badgeClass + '">' + esc(source) + '</span>' + toggle + enableToggle + '</div>' +
       '<div class="body">' +
       (site.doc ? '<p class="hint">' + esc(site.doc) + '</p>' : '') + warn +
       '<div class="accts">' + accounts + '</div>' +
@@ -320,6 +342,15 @@
   function collectAutoRunExclude() {
     return $$('#sites .site').filter(function (card) {
       var box = $('.auto-run', card);
+      return box && !box.checked;
+    }).map(function (card) {
+      return String(card.getAttribute('data-key') || '').toLowerCase();
+    }).filter(function (key) { return !!key; });
+  }
+
+  function collectDisabledSites() {
+    return $$('#sites .site').filter(function (card) {
+      var box = $('.site-enabled', card);
       return box && !box.checked;
     }).map(function (card) {
       return String(card.getAttribute('data-key') || '').toLowerCase();
@@ -438,8 +469,11 @@
     renderSchedule(settings.schedule || {});
     renderSites(settings.sites || []);
     renderSync(settings.cookie_sync || {});
+    var disabledKeys = (settings.schedule && settings.schedule.disabled) || [];
+    $('#disabledMeta').textContent = disabledKeys.length
+      ? '已停用 ' + disabledKeys.length + ' 个站点' : '全部启用';
     if (!settings.allow_edit) {
-      $$('#sites button, #sites input, #sites textarea, .auto-run, #pwSave, #proxySave, #pwCurrent, #pwNext, #pwNext2, #proxyGlobal, .psite, #schedSave, #schedEnabled, #schedTimes, #autoRunSave, #syncCmd, #syncClear, #pasteSave, #pasteSite, #pasteCookie')
+      $$('#sites button, #sites input, #sites textarea, .auto-run, .site-enabled, #pwSave, #proxySave, #pwCurrent, #pwNext, #pwNext2, #proxyGlobal, .psite, #schedSave, #schedEnabled, #schedTimes, #autoRunSave, #disabledSitesSave, #syncCmd, #syncClear, #pasteSave, #pasteSite, #pasteCookie')
         .forEach(function (el) { el.disabled = true; });
     }
   }
@@ -494,8 +528,12 @@
     }
 
     if (event.target.classList.contains('save')) {
-      // 站点账号和「参与定时」开关一起保存：任意一个站点的保存按钮都会提交全量开关状态。
-      var payload = { sites: {}, auto_run_exclude: collectAutoRunExclude() };
+      // 站点账号和两个开关一起保存：任意一个站点的保存按钮都会提交全量开关状态。
+      var payload = {
+        sites: {},
+        auto_run_exclude: collectAutoRunExclude(),
+        disabled_sites: collectDisabledSites()
+      };
       payload.sites[key] = collectSite(card);
       event.target.disabled = true;
       api('/api/settings', payload)
@@ -509,11 +547,20 @@
   });
 
   $('#sites').addEventListener('change', function (event) {
-    if (!event.target.classList.contains('auto-run')) return;
-    var card = event.target.closest('.site');
-    if (!card) return;
-    var badge = $('[data-auto-badge]', card);
-    if (badge) badge.hidden = event.target.checked;
+    if (event.target.classList.contains('auto-run')) {
+      var card = event.target.closest('.site');
+      if (!card) return;
+      var badge = $('[data-auto-badge]', card);
+      if (badge) badge.hidden = event.target.checked;
+      return;
+    }
+    if (event.target.classList.contains('site-enabled')) {
+      var siteCard = event.target.closest('.site');
+      if (!siteCard) return;
+      var disabledBadge = $('[data-disabled-badge]', siteCard);
+      if (disabledBadge) disabledBadge.hidden = event.target.checked;
+      siteCard.classList.toggle('site-disabled', !event.target.checked);
+    }
   });
 
   $('#autoRunSave').addEventListener('click', function () {
@@ -522,6 +569,18 @@
     api('/api/settings', { auto_run_exclude: collectAutoRunExclude() })
       .then(function (data) {
         toast(data.message || (data.ok ? '已保存定时参与设置' : '保存失败'));
+        if (data.ok && data.settings) apply(data.settings);
+      })
+      .catch(function () { toast('保存失败'); })
+      .finally(function () { btn.disabled = false; });
+  });
+
+  $('#disabledSitesSave').addEventListener('click', function () {
+    var btn = this;
+    btn.disabled = true;
+    api('/api/settings', { disabled_sites: collectDisabledSites() })
+      .then(function (data) {
+        toast(data.message || (data.ok ? '已保存站点启用状态' : '保存失败'));
         if (data.ok && data.settings) apply(data.settings);
       })
       .catch(function () { toast('保存失败'); })

@@ -19,6 +19,7 @@ import time
 import traceback
 from datetime import datetime
 
+from checkin import settings as cfgstore
 from checkin import store
 from checkin.config import collect_accounts, enabled_sites, load_env_file, load_file_config
 from checkin.core import AccountResult, friendly_error, mask, redact
@@ -119,6 +120,7 @@ def write_step_summary(results: list[AccountResult]) -> None:
 
 
 def list_sites() -> None:
+    disabled = set(cfgstore.disabled_sites())
     print("支持的站点：\n")
     for site in SITES:
         names: list[str] = []
@@ -126,7 +128,8 @@ def list_sites() -> None:
             if field not in names:
                 names.append(field)
         fields = " / ".join(f"{site.key}_{f.upper()}" for f in names)
-        print(f"  {site.key:<10} {site.name:<14} {fields}")
+        marker = "  [已停用]" if site.key.lower() in disabled else ""
+        print(f"  {site.key:<10} {site.name:<14} {fields}{marker}")
         if site.doc:
             print(f"  {'':<10} {site.doc}")
     print("\n多账号写法：字段名后加 _2 / _3，如 V2EX_COOKIE_2；或在 config.json 里放数组。")
@@ -172,13 +175,29 @@ def main(argv: list[str] | None = None) -> int:
             picked = [key for key in base if key not in excluded]
             print(f"[checkin] 定时跳过站点：{', '.join(sorted(excluded & set(base)))}")
 
+    # 站点级「彻底停用」是硬开关：在 targets 这里统一过滤，无论 picked 来自
+    # --site、ENABLED_SITES 还是 --exclude-site 分支，被停用的站点一律不跑。
+    # 定时、面板「立即签到」、开机脚本最终都执行 main.py，因此一处过滤即可全覆盖。
+    disabled = set(cfgstore.disabled_sites())
+    disabled_hit: list[str] = []
     targets = []
     for site_cls in SITES:
         # 用 `is not None` 而不是真值判断：全部站点被排除时 picked=[]，
         # 绝不能退化成「跑全部」。
-        if picked is not None and site_cls.key.lower() not in picked:
+        key = site_cls.key.lower()
+        if picked is not None and key not in picked:
+            continue
+        # 注意：这里在 picked 判断之后、无条件执行，显式 --site enshan 也会被拦下。
+        if key in disabled:
+            disabled_hit.append(key)
             continue
         targets.append(site_cls)
+
+    if disabled_hit:
+        print(
+            "[checkin] 已停用站点跳过：" + ", ".join(sorted(set(disabled_hit))) +
+            "（该站点已彻底停用，请在设置页重新启用后才会继续签到）"
+        )
 
     if picked:
         unknown = [key for key in picked if key not in BY_KEY]
@@ -206,6 +225,9 @@ def main(argv: list[str] | None = None) -> int:
     if not results:
         if not targets and excluded:
             print("[checkin] 所有站点都不参与本轮定时运行，跳过。")
+            return 0
+        if not targets and disabled_hit:
+            print("[checkin] 本轮候选站点全部已停用，跳过（在设置页重新启用后可恢复）。")
             return 0
         print("\n[checkin] 没有任何站点被配置，退出。先用 --list 看要配哪些变量。")
         return 0

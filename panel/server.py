@@ -293,6 +293,8 @@ def schedule_payload() -> dict:
         "env_run_at": os.environ.get("RUN_AT", ""),
         # 「参与定时」开关的当前状态：这些 key 只从定时链路剔除，手动触发不受影响。
         "exclude": cfgstore.auto_run_excluded(),
+        # 「站点启用」开关的当前状态：这些 key 在 main.py 无条件剔除，三条路径都不跑。
+        "disabled": cfgstore.disabled_sites(),
         "next_run": nxt.isoformat(timespec="minutes") if nxt else None,
         "now": now.isoformat(timespec="minutes"),
         "timezone": time.strftime("%Z"),
@@ -432,6 +434,23 @@ def save_auto_run_excluded(raw) -> list[str]:
     }
     cfgstore.set_auto_run_excluded(valid)
     return cfgstore.auto_run_excluded()
+
+
+def save_disabled_sites(raw) -> list[str]:
+    """保存「彻底停用」的站点集合；只接受 BY_KEY 里已知的 key。
+
+    与 save_auto_run_excluded() 完全独立：两个键语义不同，不能互相覆盖。
+    未知 key 一律忽略，避免前端或手工请求把任意字符串写进 settings.json。
+    """
+    if not isinstance(raw, (list, tuple, set)):
+        return cfgstore.disabled_sites()
+    valid = {
+        key
+        for key in (str(item).strip().lower() for item in raw)
+        if key in BY_KEY
+    }
+    cfgstore.set_disabled_sites(valid)
+    return cfgstore.disabled_sites()
 
 
 def check_account(key: str, index) -> tuple[str, str]:
@@ -780,10 +799,20 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 if auto_exclude is not None:
                     save_auto_run_excluded(auto_exclude)
+                disabled_sites = body.get("disabled_sites")
+                if disabled_sites is not None and not isinstance(disabled_sites, list):
+                    self._json({"ok": False, "message": "disabled_sites 格式不对"}, 400)
+                    return
+                if disabled_sites is not None:
+                    save_disabled_sites(disabled_sites)
                 if notices:
                     summary = "；".join(notices[:3])
+                elif auto_exclude is not None and disabled_sites is not None:
+                    summary = "已保存站点定时参与与启用状态，下次签到生效"
                 elif auto_exclude is not None:
                     summary = "已保存站点定时参与设置，下次定时运行生效"
+                elif disabled_sites is not None:
+                    summary = "已保存站点启用状态，下次签到生效"
                 else:
                     summary = "已保存，下次签到生效"
                 self._json({"ok": True, "message": summary, "settings": build_settings_payload()})
