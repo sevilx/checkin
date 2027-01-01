@@ -42,7 +42,7 @@ jobs:
 
       # 同时出 amd64 与 arm64：群晖/威联通 x86 用第一个，树莓派、部分 ARM NAS 用第二个。
       # 只想跑 x86 就把 platforms 改成 linux/amd64，构建快一半。
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64,linux/arm64
